@@ -1,0 +1,34 @@
+{
+  "name": "paseo-watchdog",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Watchdog that pauses Paseo agents when MiniMax Token Plan quota is exhausted and resumes them after the 5h window resets.",
+  "type": "module",
+  "bin": {
+    "paseo-watchdog": "./dist/index.js"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@getpaseo/client": "0.1.94",
+    "chalk": "^5.3.0",
+    "commander": "^12.1.0",
+    "dotenv": "^16.4.5",
+    "node-notifier": "^10.0.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.0",
+    "@types/node-notifier": "^8.0.5",
+    "@types/ws": "^8.5.10",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

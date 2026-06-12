@@ -101,10 +101,18 @@ PASEO_HOST=127.0.0.1
 PASEO_PORT=6767
 
 # WatchDog tunables
-WATCHDOG_POLL_INTERVAL_MS=120000      # 2 min
+WATCHDOG_POLL_INTERVAL_MS=120000      # 2 min (fallback when adaptive is off)
 WATCHDOG_PAUSE_THRESHOLD_PCT=9        # pause when remains <= 9%
 WATCHDOG_RESUME_THRESHOLD_PCT=20      # resume when remains >= 20%
 WATCHDOG_LOG_LEVEL=info               # debug | info | warn | error
+
+# Adaptive polling (default: on; see "Adaptive polling" section below)
+WATCHDOG_ADAPTIVE_ENABLED=true
+WATCHDOG_ADAPTIVE_MIN_MS=30000        # floor: 30s
+WATCHDOG_ADAPTIVE_MAX_MS=300000       # ceiling: 5 min
+WATCHDOG_ADAPTIVE_CURVE_EXPONENT=0.5
+WATCHDOG_ADAPTIVE_USE_DRAIN_RATE=true
+WATCHDOG_ADAPTIVE_SAFETY_FACTOR=0.33
 ```
 
 `WATCHDOG_STATE_FILE` is optional; it defaults to
@@ -122,8 +130,14 @@ come from env vars).
 - `RESUME=20%` ensures the new window has enough headroom that a
   freshly resumed agent does not immediately trigger another pause on
   the next tick.
-- `POLL_INTERVAL_MS=120000` (2 min) is a good tradeoff between API
-  load and response latency.
+- `ADAPTIVE_MIN_MS=30000` is the poll floor. At 2 calls/minute the
+  MiniMax API is essentially free, and 30 seconds is much shorter
+  than the typical drain window (the 5h window is 18000x that long),
+  so we never miss a meaningful transition.
+- `ADAPTIVE_MAX_MS=300000` is the ceiling. With the curve default
+  (`p = 0.5`) and a 100% quota, the watchdog will poll every 5
+  minutes, which is plenty responsive for catching new agent
+  activity.
 
 ## Usage
 
@@ -206,6 +220,94 @@ window has refilled):
    model picks up where it left off because the conversation history
    was preserved.
 3. The snapshot is cleared and the state is set back to `NORMAL`.
+
+## Adaptive polling
+
+The poll interval is NOT fixed. After every tick the watchdog
+recomputes how long to wait before the next tick based on the
+current MiniMax remaining quota and the recent drain rate. The
+defaults give a smooth curve from a relaxed 5 minutes (quota full)
+down to a 30-second floor (quota exhausted or drain rate spiked).
+
+### The math
+
+Two stages, evaluated in order:
+
+1. **Outer envelope** -- a continuous curve from the current
+   remaining fraction `r` in `[0, 1]` to a poll interval in
+   `[minIntervalMs, maxIntervalMs]`:
+
+   ```
+   envelope = min + (max - min) * pow(r, p)
+   ```
+
+   With `p = 0.5` (sqrt, the default) the curve is biased toward
+   the floor as `r` approaches 0, so we react fast near the
+   threshold without thrashing when plenty of quota is available.
+
+2. **Inner refinement** -- an exponential moving average
+   (`alpha = 0.3`) of the recent drain rate in fraction per second.
+   If we are draining (EMA < 0) AND we are still above the pause
+   threshold, predict how many seconds remain before we hit it and
+   poll at `safetyFactor` of that:
+
+   ```
+   secondsToPause = (r - pauseLine) / -ema
+   predictedMs     = secondsToPause * 1000 * safetyFactor
+   final           = clamp(predictedMs, minIntervalMs, envelope)
+   ```
+
+   The envelope is the upper bound -- we never wait longer than the
+   curve says, but we may wait less if the drain is fast.
+
+### Decision table (default config)
+
+| Scenario | Source | Interval |
+|---|---|---|
+| First tick, no history | curve | 300s (curve at 100%) |
+| remains 100%, no drain | curve | 300s |
+| remains 50%, no drain | curve | 221s |
+| remains 50%, drain 0.01%/s | drain | ~358s (but capped at envelope 221s) |
+| remains 10%, drain 0.05%/s | drain | 95s |
+| remains 10%, drain 0.5%/s | drain | 30s (floor) |
+| remains 9% (= pause line) | below-threshold | 30s |
+| state = PAUSED | paused | 30s (always fast while waiting for window reset) |
+| NORMAL after a reset | curve | 300s (EMA reset on every state transition) |
+
+The floor of **30 seconds** is enforced in three places (curve
+floor, PAUSED hard-code, drain-rate `clamp`), so the worst-case API
+load is 2 calls per minute even in the most aggressive scenario.
+
+### Tuning
+
+- `WATCHDOG_ADAPTIVE_CURVE_EXPONENT` (default `0.5`): set higher
+  (e.g. `1.0`) to slow the response to drops, set lower (e.g. `0.25`)
+  to react even faster when nearing the threshold.
+- `WATCHDOG_ADAPTIVE_SAFETY_FACTOR` (default `0.33`): smaller values
+  poll more often relative to the predicted time-to-threshold. With
+  drain rate, the formula is `predicted = secondsToPause * 1000 *
+  safetyFactor`, so 0.33 means "poll at one third of the time we
+  predict we have left".
+- `WATCHDOG_ADAPTIVE_USE_DRAIN_RATE=false` falls back to a pure
+  curve -- useful if your drain pattern is spiky and the EMA
+  misleads you.
+- `WATCHDOG_ADAPTIVE_ENABLED=false` uses the legacy fixed
+  `WATCHDOG_POLL_INTERVAL_MS` for every tick.
+
+### Debug logging
+
+Set `WATCHDOG_LOG_LEVEL=debug` to see one line per tick like:
+
+```
+[debug] next tick in 95.0s source=drain reason=drain=-0.0500%/s pred=28788ms env=115000ms drainEma=-0.0500%/s envelope=115.0s
+[debug] state transition NORMAL -> PAUSED: drain estimator reset
+[debug] next tick in 30.0s source=paused reason=state=PAUSED fast poll ...
+```
+
+`source` is which branch of the decision tree won
+(`curve` / `drain` / `below-threshold` / `paused` / `fixed`),
+`envelope` is what the curve alone would have said, and `pred` is
+what the drain-rate model predicted.
 
 ## State file format
 
@@ -328,6 +430,8 @@ Project layout:
 src/
   types.ts        shared TypeScript types
   config.ts       env loading + Paseo WS URL builder
+  adaptive.ts     adaptive polling: DrainRateEstimator + curve/drain
+                  decision function
   minimax.ts      MiniMax API client + response parser
   paseo.ts        Paseo daemon client (cancel / send / list)
   state.ts        pure transition function + JSON state store

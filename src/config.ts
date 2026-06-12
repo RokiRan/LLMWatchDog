@@ -2,6 +2,7 @@ import "dotenv/config";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
+import { DEFAULT_ADAPTIVE } from "./adaptive.js";
 import type { WatchdogConfig } from "./types.js";
 
 function expandHome(p: string): string {
@@ -45,6 +46,14 @@ function ensureConfigFile(): void {
       stateFile: defaultStateFile(),
       logLevel: "info",
       notifyOnTransition: true,
+      adaptive: {
+        enabled: true,
+        minIntervalMs: 30000,
+        maxIntervalMs: 300000,
+        curveExponent: 0.5,
+        useDrainRate: true,
+        safetyFactor: 0.33,
+      },
     },
   };
   fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
@@ -78,6 +87,23 @@ export function loadConfig(): WatchdogConfig {
       stateFile: expandHome(readString("WATCHDOG_STATE_FILE", defaultStateFile())),
       logLevel: (readString("WATCHDOG_LOG_LEVEL", "info") as WatchdogConfig["watchdog"]["logLevel"]),
       notifyOnTransition: readBool("WATCHDOG_NOTIFY", true),
+      adaptive: {
+        enabled: readBool("WATCHDOG_ADAPTIVE_ENABLED", DEFAULT_ADAPTIVE.enabled),
+        minIntervalMs: readNumber("WATCHDOG_ADAPTIVE_MIN_MS", DEFAULT_ADAPTIVE.minIntervalMs),
+        maxIntervalMs: readNumber("WATCHDOG_ADAPTIVE_MAX_MS", DEFAULT_ADAPTIVE.maxIntervalMs),
+        curveExponent: readNumber(
+          "WATCHDOG_ADAPTIVE_CURVE_EXPONENT",
+          DEFAULT_ADAPTIVE.curveExponent,
+        ),
+        useDrainRate: readBool(
+          "WATCHDOG_ADAPTIVE_USE_DRAIN_RATE",
+          DEFAULT_ADAPTIVE.useDrainRate,
+        ),
+        safetyFactor: readNumber(
+          "WATCHDOG_ADAPTIVE_SAFETY_FACTOR",
+          DEFAULT_ADAPTIVE.safetyFactor,
+        ),
+      },
     },
   };
 }

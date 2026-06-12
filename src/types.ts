@@ -35,6 +35,14 @@ export interface WatchdogConfig {
     stateFile: string;
     logLevel: "debug" | "info" | "warn" | "error";
     notifyOnTransition: boolean;
+    adaptive: {
+      enabled: boolean;
+      minIntervalMs: number;
+      maxIntervalMs: number;
+      curveExponent: number;
+      useDrainRate: boolean;
+      safetyFactor: number;
+    };
   };
 }
 
